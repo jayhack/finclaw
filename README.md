@@ -10,8 +10,11 @@ Penny Pincher is an agent-friendly CLI for connecting a bank account with Plaid 
 npx -p penny-pincher penny-pincher
 npx -p penny-pincher penny-pincher auth
 npx -p penny-pincher penny-pincher sync
+npx -p penny-pincher penny-pincher chart create net-worth-over-time --preset net-worth-over-time
+npx -p penny-pincher penny-pincher chart run --json
 npx -p penny-pincher penny-pincher accounts
 npx penny-pincher dashboard
+npx -p penny-pincher penny-pincher-dashboard
 npx -p penny-pincher penny-pincher balances
 npx -p penny-pincher penny-pincher transactions --days 30
 npx -p penny-pincher penny-pincher recurring
@@ -59,6 +62,9 @@ npx -p penny-pincher penny-pincher auth --env sandbox
 - `penny-pincher cache summary` prints local cache counts and sync state.
 - `penny-pincher cache transactions --days 30` reads transactions from the local cache without calling Plaid.
 - `penny-pincher cache accounts`, `cache holdings`, and `cache investment-transactions` read cached account and Investments data.
+- `penny-pincher chart create <id>` creates a local dashboard chart backed by a JS processor.
+- `penny-pincher chart list` prints local chart definitions.
+- `penny-pincher chart run [id]` executes local chart processors against the SQLite cache.
 - `penny-pincher identity` prints account owner identity data when the product is enabled.
 - `penny-pincher numbers` prints ACH/routing data when the Plaid `auth` product is enabled.
 - `penny-pincher status` prints local connection metadata, readiness, and the next command without exposing secrets.
@@ -92,6 +98,44 @@ npx penny-pincher dashboard
 ```
 
 Use `penny-pincher sync` again whenever you want to refresh the local warehouse for dashboards or agent analysis. Use `penny-pincher sync --reset` to delete the local DB first and rebuild it from Plaid. If `~/.penny-pincher/penny.db` is deleted manually, only the cache is gone; run `penny-pincher sync` to recreate it as long as `~/.penny-pincher/config.json` still contains the linked Item metadata and `localDatabaseKey`.
+
+## Local Dashboard Charts
+
+Charts live in `~/.penny-pincher/charts`. The declarative registry is `charts.json`; each chart points at a local `.mjs` processor. Processors run inside the local dashboard server and receive decrypted cache rows:
+
+```js
+export default function chart({ cache, helpers, options }) {
+  return {
+    yFormat: "currency",
+    series: [
+      {
+        name: "Net worth",
+        points: helpers
+          .netWorthSeries(cache.accounts, cache.transactions, "2026-01-01", helpers.today())
+          .map((point) => ({ x: point.date, y: point.netWorth }))
+      }
+    ]
+  };
+}
+```
+
+Supported chart kinds are `time-series`, `number`, and `delta`. You can start from a preset:
+
+```sh
+penny-pincher chart create net-worth-over-time --preset net-worth-over-time
+penny-pincher chart create weekly-income-spending --preset weekly-income-spending
+penny-pincher chart create net-worth-today --preset net-worth-today
+penny-pincher chart create monthly-trade-volume --preset monthly-trade-volume
+```
+
+Agents can iterate by editing the generated `.mjs` processor or replacing it with:
+
+```sh
+penny-pincher chart create custom-view --kind time-series --processor ./custom-view.mjs --replace
+penny-pincher chart run custom-view --json
+```
+
+The dashboard runs saved processors when it loads and renders successful charts above accounts. Click a chart card to open its specific chart URL. The `/charts` route lists every saved chart, and focus-page chart URLs are available at `/charts/<chart-id>`, for example `http://localhost:7778/charts/net-worth-today`.
 
 The dashboard net worth series is currently a balance reconstruction: it starts from current cached account balances and walks backward through cached transaction amounts. This is useful for the first dashboard graph, but true historical investment market value requires cached investment holdings/value snapshots over time.
 

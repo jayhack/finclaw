@@ -16,6 +16,7 @@ import {
   exchangeHostedPublicToken,
   resolveBackendUrl
 } from "./backend.js";
+import { runCharts } from "./charts.js";
 import { generateSigningKeyPair } from "./crypto.js";
 import { getAccountGroups, getStatus, getTransactionsForAccount } from "./data.js";
 
@@ -61,6 +62,14 @@ export async function startDashboard(options: DashboardOptions): Promise<Dashboa
   });
 
   app.get("/", (_request, response) => {
+    response.type("html").send(renderDashboardPage());
+  });
+
+  app.get("/charts", (_request, response) => {
+    response.type("html").send(renderDashboardPage());
+  });
+
+  app.get("/charts/:chartId", (_request, response) => {
     response.type("html").send(renderDashboardPage());
   });
 
@@ -335,6 +344,7 @@ async function dashboardPayload() {
     status,
     configPath,
     generatedAt: new Date().toISOString(),
+    charts: await runCharts(),
     accountGroups,
     accounts: accountGroups.flatMap((group) => group.accounts)
   };
@@ -398,7 +408,7 @@ function renderDashboardPage(): string {
       </header>
 
       <main>
-        <section class="dashboard-section dashboard-section-first" aria-labelledby="institutions-heading">
+        <section class="dashboard-section dashboard-section-first linked-section" aria-labelledby="institutions-heading">
           <div class="section-head linked-head">
             <div class="section-title-row">
               <h1 class="section-title" id="institutions-heading">Linked Institutions</h1>
@@ -414,7 +424,28 @@ function renderDashboardPage(): string {
           <div class="institutions" id="institutions"></div>
         </section>
 
-        <section class="dashboard-section" aria-label="Accounts">
+        <section class="dashboard-section charts-section" aria-labelledby="charts-heading">
+          <div class="section-head">
+            <h2 class="section-title" id="charts-heading">Dashboard Charts</h2>
+            <a href="/charts" class="btn-secondary btn-compact" id="charts-index-link">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+              <span>All Charts</span>
+            </a>
+          </div>
+          <div id="chart-list" class="chart-list panel" hidden></div>
+          <div id="charts" class="charts-grid"></div>
+          <div id="charts-empty" class="empty panel" hidden>
+            <div>
+              <strong>No charts found</strong>
+              <span>Create one with the local chart command.</span>
+              <code class="mono">penny-pincher chart create net-worth --preset net-worth-over-time</code>
+            </div>
+          </div>
+        </section>
+
+        <section class="dashboard-section accounts-section" aria-label="Accounts">
           <div id="accounts-view">
             <div id="accounts" class="provider-list" data-testid="accounts-grid"></div>
             <div id="empty" class="empty panel" hidden>
@@ -482,8 +513,12 @@ function renderDashboardPage(): string {
 
     <script>
       const state = {
-        loading: false
+        loading: false,
+        chartId: routeChartId(),
+        chartsIndex: routeIsChartsIndex()
       };
+      document.body.classList.toggle("is-chart-focus", Boolean(state.chartId));
+      document.body.classList.toggle("is-charts-index", state.chartsIndex);
 
       const els = {
         refresh: document.getElementById("refresh"),
@@ -491,6 +526,10 @@ function renderDashboardPage(): string {
         statusPill: document.getElementById("status-pill"),
         statusText: document.getElementById("status-text"),
         institutions: document.getElementById("institutions"),
+        chartsIndexLink: document.getElementById("charts-index-link"),
+        chartList: document.getElementById("chart-list"),
+        charts: document.getElementById("charts"),
+        chartsEmpty: document.getElementById("charts-empty"),
         accountsView: document.getElementById("accounts-view"),
         accounts: document.getElementById("accounts"),
         empty: document.getElementById("empty"),
@@ -507,6 +546,7 @@ function renderDashboardPage(): string {
 
       els.refresh.addEventListener("click", loadDashboard);
       els.backToAccounts.addEventListener("click", showAccountsView);
+      configureChartsIndexLink();
       loadDashboard();
 
       async function loadDashboard() {
@@ -542,6 +582,7 @@ function renderDashboardPage(): string {
           .sort((a, b) => groupBalanceTotal(b) - groupBalanceTotal(a));
 
         renderInstitutions(groups, status);
+        renderCharts(Array.isArray(payload.charts) ? payload.charts : []);
         renderAccounts(groups);
       }
 
@@ -570,6 +611,371 @@ function renderDashboardPage(): string {
           chip.append(name);
           els.institutions.append(chip);
         }
+      }
+
+      function renderCharts(charts) {
+        els.charts.hidden = false;
+        els.chartList.hidden = true;
+        els.chartList.replaceChildren();
+
+        if (state.chartsIndex) {
+          els.charts.hidden = true;
+          renderChartList(charts);
+          return;
+        }
+
+        const visibleCharts = state.chartId
+          ? charts.filter((chart) => chart && chart.id === state.chartId)
+          : charts;
+        els.charts.replaceChildren();
+        els.chartsEmpty.hidden = visibleCharts.length !== 0;
+
+        if (state.chartId && visibleCharts.length === 0) {
+          const strong = els.chartsEmpty.querySelector("strong");
+          const span = els.chartsEmpty.querySelector("span");
+          const code = els.chartsEmpty.querySelector("code");
+          if (strong) strong.textContent = "Chart not found";
+          if (span) span.textContent = "No local chart exists with this id.";
+          if (code) code.textContent = "penny-pincher chart list";
+          return;
+        }
+
+        for (const chart of visibleCharts) {
+          els.charts.append(renderChartCard(chart || {}));
+        }
+      }
+
+      function renderChartList(charts) {
+        els.chartList.replaceChildren();
+        els.chartsEmpty.hidden = charts.length !== 0;
+
+        if (charts.length === 0) {
+          return;
+        }
+
+        els.chartList.hidden = false;
+        for (const chart of charts) {
+          els.chartList.append(renderChartListRow(chart || {}));
+        }
+      }
+
+      function renderChartListRow(chart) {
+        const row = document.createElement("a");
+        row.className = "chart-list-row";
+        row.href = chart.id ? "/charts/" + encodeURIComponent(chart.id) : "/charts";
+
+        const main = document.createElement("span");
+        main.className = "chart-list-main";
+        const title = document.createElement("span");
+        title.className = "chart-list-title";
+        title.textContent = chart.title || chart.id || "Chart";
+        const description = document.createElement("span");
+        description.className = "chart-list-description";
+        description.textContent = chart.description || chart.id || "";
+        main.append(title, description);
+
+        const meta = document.createElement("span");
+        meta.className = "chart-list-meta mono-up";
+        meta.textContent = [
+          chart.kind || "chart",
+          chart.updatedAt ? formatShortDate(chart.updatedAt.slice(0, 10)) : "",
+          chart.ok ? "live" : "error"
+        ].filter(Boolean).join(" · ");
+
+        const arrow = document.createElement("span");
+        arrow.className = "chart-list-arrow";
+        arrow.setAttribute("aria-hidden", "true");
+        arrow.innerHTML = '<svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+        row.append(main, meta, arrow);
+        return row;
+      }
+
+      function renderChartCard(chart) {
+        const article = document.createElement("article");
+        article.className = "chart-card panel";
+        article.id = chart.id ? "chart-" + chart.id : "";
+        article.dataset.chartId = chart.id || "";
+        article.tabIndex = 0;
+        article.setAttribute("role", "button");
+        article.setAttribute("aria-pressed", "false");
+        article.addEventListener("click", () => openOrToggleChart(article, chart));
+        article.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openOrToggleChart(article, chart);
+          }
+        });
+
+        const head = document.createElement("div");
+        head.className = "chart-head";
+        const titleWrap = document.createElement("div");
+        const title = document.createElement("h3");
+        title.className = "chart-title";
+        title.textContent = chart.title || chart.id || "Chart";
+        const meta = document.createElement("div");
+        meta.className = "chart-meta mono-up";
+        meta.textContent = [chart.kind, chart.updatedAt ? formatShortDate(chart.updatedAt.slice(0, 10)) : ""]
+          .filter(Boolean)
+          .join(" · ");
+        titleWrap.append(title, meta);
+
+        const status = document.createElement("span");
+        status.className = "chart-status mono-up";
+        status.dataset.state = chart.ok ? "ready" : "error";
+        status.textContent = chart.ok ? "Live" : "Error";
+        head.append(titleWrap, status);
+        article.append(head);
+
+        if (state.chartId && chart.id === state.chartId) {
+          article.classList.add("is-expanded");
+          article.setAttribute("aria-pressed", "true");
+        }
+
+        if (!chart.ok) {
+          const error = document.createElement("div");
+          error.className = "chart-error";
+          error.textContent = chart.error && chart.error.message ? chart.error.message : "Chart failed.";
+          article.append(error);
+          return article;
+        }
+
+        const result = chart.result || {};
+        if (result.kind === "number") {
+          article.append(renderNumberChart(result));
+        } else if (result.kind === "delta") {
+          article.append(renderDeltaChart(result));
+        } else {
+          article.append(renderTimeSeriesChart(result));
+        }
+
+        if (chart.description) {
+          const description = document.createElement("p");
+          description.className = "chart-description";
+          description.textContent = chart.description;
+          article.append(description);
+        }
+
+        return article;
+      }
+
+      function openOrToggleChart(article, chart) {
+        if (!state.chartId && chart && chart.id) {
+          window.location.href = "/charts/" + encodeURIComponent(chart.id);
+          return;
+        }
+
+        const expanded = !article.classList.contains("is-expanded");
+        article.classList.toggle("is-expanded", expanded);
+        article.setAttribute("aria-pressed", expanded ? "true" : "false");
+      }
+
+      function routeChartId() {
+        const pathMatch = window.location.pathname.match(/^\\/charts\\/([^/?#]+)/);
+        if (pathMatch) {
+          return decodeURIComponent(pathMatch[1]);
+        }
+
+        return new URLSearchParams(window.location.search).get("chart");
+      }
+
+      function routeIsChartsIndex() {
+        return window.location.pathname.replace(/\\/+$/, "") === "/charts" && !routeChartId();
+      }
+
+      function configureChartsIndexLink() {
+        if (!els.chartsIndexLink) {
+          return;
+        }
+
+        if (state.chartsIndex) {
+          els.chartsIndexLink.href = "/";
+          els.chartsIndexLink.querySelector("span").textContent = "Dashboard";
+          return;
+        }
+
+        els.chartsIndexLink.href = "/charts";
+        els.chartsIndexLink.querySelector("span").textContent = "All Charts";
+      }
+
+      function renderNumberChart(result) {
+        const wrap = document.createElement("div");
+        wrap.className = "chart-number";
+
+        const value = document.createElement("div");
+        value.className = "chart-number-value";
+        value.textContent = formatChartValue(result.value, result);
+
+        const label = document.createElement("div");
+        label.className = "chart-number-label mono-up";
+        label.textContent = result.valueLabel || "Value";
+
+        wrap.append(value, label);
+        return wrap;
+      }
+
+      function renderDeltaChart(result) {
+        const wrap = document.createElement("div");
+        wrap.className = "chart-delta";
+
+        const value = document.createElement("div");
+        value.className = "chart-number-value";
+        value.textContent = formatChartValue(result.value, result);
+
+        const change = document.createElement("div");
+        change.className = "chart-change";
+        const direction = result.direction === "down" ? "down" : result.direction === "up" ? "up" : "flat";
+        change.dataset.direction = direction;
+        const signedChange = typeof result.change === "number" ? formatSignedChartValue(result.change, result) : "";
+        const percent = typeof result.changePercent === "number" ? formatSignedPercent(result.changePercent) : "";
+        change.textContent = [signedChange, percent, result.changeLabel || ""].filter(Boolean).join(" · ");
+
+        wrap.append(value, change);
+        return wrap;
+      }
+
+      function renderTimeSeriesChart(result) {
+        const wrap = document.createElement("div");
+        wrap.className = "chart-visual";
+        const series = Array.isArray(result.series) ? result.series : [];
+        const points = series.flatMap((item) => Array.isArray(item.points) ? item.points : []);
+
+        if (points.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "chart-empty";
+          empty.textContent = result.emptyMessage || "No data";
+          wrap.append(empty);
+          return wrap;
+        }
+
+        wrap.append(drawTimeSeriesSvg(series, result));
+        wrap.append(renderLegend(series));
+        return wrap;
+      }
+
+      function drawTimeSeriesSvg(series, result) {
+        const width = 720;
+        const height = 260;
+        const padding = { top: 18, right: 18, bottom: 42, left: 72 };
+        const chartWidth = width - padding.left - padding.right;
+        const chartHeight = height - padding.top - padding.bottom;
+        const allPoints = series.flatMap((item) => Array.isArray(item.points) ? item.points : [])
+          .filter((point) => typeof point.x === "string" && typeof point.y === "number" && Number.isFinite(point.y));
+        const xValues = [...new Set(allPoints.map((point) => point.x))].sort();
+        const yValues = allPoints.map((point) => point.y);
+        const minY = Math.min(0, ...yValues);
+        const maxY = Math.max(0, ...yValues);
+        const rangeY = maxY - minY || 1;
+        const xFor = (x) => {
+          const index = Math.max(0, xValues.indexOf(x));
+          return padding.left + (xValues.length <= 1 ? chartWidth / 2 : (index / (xValues.length - 1)) * chartWidth);
+        };
+        const yFor = (y) => padding.top + chartHeight - ((y - minY) / rangeY) * chartHeight;
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 " + width + " " + height);
+        svg.setAttribute("role", "img");
+        svg.setAttribute("aria-label", "Time series chart");
+        svg.classList.add("chart-svg");
+
+        for (let i = 0; i <= 3; i += 1) {
+          const yValue = minY + (rangeY * i) / 3;
+          const y = yFor(yValue);
+          svg.append(svgLine(padding.left, y, width - padding.right, y, "chart-grid-line"));
+          svg.append(svgText(10, y + 4, formatCompactChartValue(yValue, result), "chart-axis-label"));
+        }
+
+        if (xValues.length > 0) {
+          svg.append(svgText(padding.left, height - 12, formatAxisDate(xValues[0]), "chart-axis-label"));
+          svg.append(svgText(width - padding.right, height - 12, formatAxisDate(xValues[xValues.length - 1]), "chart-axis-label chart-axis-label-end"));
+        }
+
+        if (result.display === "bar") {
+          drawBars(svg, series, xValues, xFor, yFor, minY);
+        } else {
+          for (const [index, item] of series.entries()) {
+            const rawPoints = Array.isArray(item.points) ? item.points : [];
+            const pathPoints = rawPoints
+              .filter((point) => typeof point.x === "string" && typeof point.y === "number")
+              .map((point) => [xFor(point.x), yFor(point.y)]);
+            if (pathPoints.length === 0) continue;
+
+            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            path.setAttribute("d", pathPoints.map((point, pointIndex) => {
+              const prefix = pointIndex === 0 ? "M" : "L";
+              return prefix + point[0].toFixed(2) + " " + point[1].toFixed(2);
+            }).join(" "));
+            path.setAttribute("fill", "none");
+            path.setAttribute("stroke", item.color || defaultChartColor(index));
+            path.setAttribute("stroke-width", "3");
+            path.setAttribute("stroke-linecap", "round");
+            path.setAttribute("stroke-linejoin", "round");
+            path.classList.add("chart-line");
+            svg.append(path);
+          }
+        }
+
+        return svg;
+      }
+
+      function drawBars(svg, series, xValues, xFor, yFor, minY) {
+        const groupWidth = Math.max(8, Math.min(34, 420 / Math.max(1, xValues.length)));
+        const barWidth = Math.max(3, groupWidth / Math.max(1, series.length) - 2);
+        const baseY = yFor(Math.max(0, minY));
+
+        for (const [seriesIndex, item] of series.entries()) {
+          const points = Array.isArray(item.points) ? item.points : [];
+          for (const point of points) {
+            if (typeof point.x !== "string" || typeof point.y !== "number") continue;
+            const centerX = xFor(point.x);
+            const x = centerX - groupWidth / 2 + seriesIndex * (barWidth + 2);
+            const y = yFor(Math.max(0, point.y));
+            const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            rect.setAttribute("x", x.toFixed(2));
+            rect.setAttribute("y", Math.min(y, baseY).toFixed(2));
+            rect.setAttribute("width", barWidth.toFixed(2));
+            rect.setAttribute("height", Math.max(1, Math.abs(baseY - y)).toFixed(2));
+            rect.setAttribute("rx", "1");
+            rect.setAttribute("fill", item.color || defaultChartColor(seriesIndex));
+            rect.classList.add("chart-bar");
+            svg.append(rect);
+          }
+        }
+      }
+
+      function renderLegend(series) {
+        const legend = document.createElement("div");
+        legend.className = "chart-legend";
+        for (const [index, item] of series.entries()) {
+          const chip = document.createElement("span");
+          chip.className = "chart-legend-item mono-up";
+          const swatch = document.createElement("span");
+          swatch.className = "chart-swatch";
+          swatch.style.background = item.color || defaultChartColor(index);
+          const label = document.createElement("span");
+          label.textContent = item.name || "Series " + (index + 1);
+          chip.append(swatch, label);
+          legend.append(chip);
+        }
+        return legend;
+      }
+
+      function svgLine(x1, y1, x2, y2, className) {
+        const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        line.setAttribute("x1", x1);
+        line.setAttribute("y1", y1);
+        line.setAttribute("x2", x2);
+        line.setAttribute("y2", y2);
+        line.setAttribute("class", className);
+        return line;
+      }
+
+      function svgText(x, y, text, className) {
+        const node = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        node.setAttribute("x", x);
+        node.setAttribute("y", y);
+        node.setAttribute("class", className);
+        node.textContent = text;
+        return node;
       }
 
       function renderAccounts(groups) {
@@ -845,6 +1251,90 @@ function renderDashboardPage(): string {
       function hideError() {
         els.error.textContent = "";
         els.error.hidden = true;
+      }
+
+      function formatChartValue(value, result) {
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          return "-";
+        }
+
+        if (result && (result.format === "currency" || result.yFormat === "currency")) {
+          return formatMoney(value, result.currencyCode);
+        }
+
+        return new Intl.NumberFormat(undefined, {
+          maximumFractionDigits: Math.abs(value) >= 100 ? 0 : 2
+        }).format(value);
+      }
+
+      function formatCompactChartValue(value, result) {
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          return "-";
+        }
+
+        if (result && (result.format === "currency" || result.yFormat === "currency")) {
+          return new Intl.NumberFormat(undefined, {
+            style: "currency",
+            currency: result.currencyCode || "USD",
+            notation: "compact",
+            maximumFractionDigits: 1
+          }).format(value);
+        }
+
+        return new Intl.NumberFormat(undefined, {
+          notation: "compact",
+          maximumFractionDigits: 1
+        }).format(value);
+      }
+
+      function formatSignedChartValue(value, result) {
+        const sign = value > 0 ? "+" : value < 0 ? "−" : "";
+        return sign + formatChartValue(Math.abs(value), result);
+      }
+
+      function formatSignedPercent(value) {
+        const sign = value > 0 ? "+" : value < 0 ? "−" : "";
+        return sign + new Intl.NumberFormat(undefined, {
+          style: "percent",
+          maximumFractionDigits: 1
+        }).format(Math.abs(value));
+      }
+
+      function formatAxisDate(value) {
+        if (typeof value !== "string") {
+          return "";
+        }
+
+        const date = value.length === 7 ? new Date(value + "-01T00:00:00") : new Date(value + "T00:00:00");
+        if (Number.isNaN(date.getTime())) {
+          return value;
+        }
+
+        return new Intl.DateTimeFormat(undefined, {
+          month: "short",
+          year: value.length === 7 ? "numeric" : undefined,
+          day: value.length === 7 ? undefined : "numeric"
+        }).format(date);
+      }
+
+      function formatShortDate(value) {
+        if (typeof value !== "string") {
+          return "";
+        }
+
+        const date = new Date(value + "T00:00:00");
+        if (Number.isNaN(date.getTime())) {
+          return value;
+        }
+
+        return new Intl.DateTimeFormat(undefined, {
+          month: "short",
+          day: "numeric"
+        }).format(date);
+      }
+
+      function defaultChartColor(index) {
+        return ["#142a5c", "#e04a14", "#0f7a43", "#7b3f98", "#087e8b", "#c8341b"][index % 6];
       }
 
       function formatMoney(value, currencyCode) {
@@ -1356,6 +1846,30 @@ const DASHBOARD_STYLES = `
     margin-top: 0;
   }
 
+  .is-chart-focus .linked-section,
+  .is-chart-focus .accounts-section,
+  .is-charts-index .linked-section,
+  .is-charts-index .accounts-section {
+    display: none;
+  }
+
+  .is-chart-focus .charts-section,
+  .is-charts-index .charts-section {
+    margin-top: 0;
+  }
+
+  .is-chart-focus .charts-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .is-chart-focus .chart-card {
+    min-height: 520px;
+  }
+
+  .is-chart-focus .chart-svg {
+    max-height: 480px;
+  }
+
   .institutions {
     display: flex;
     flex-wrap: wrap;
@@ -1387,6 +1901,306 @@ const DASHBOARD_STYLES = `
     letter-spacing: 0.12em;
     text-transform: uppercase;
     font-weight: 500;
+  }
+
+  .charts-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+
+  .chart-list {
+    overflow: hidden;
+  }
+
+  .chart-list-row {
+    min-height: 82px;
+    padding: 18px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 18px;
+    color: var(--glyph);
+    text-decoration: none;
+    border-top: 1px solid rgba(11, 15, 34, 0.1);
+  }
+
+  .chart-list-row:first-child {
+    border-top: 0;
+  }
+
+  .chart-list-row:hover {
+    background: rgba(251, 244, 236, 0.72);
+  }
+
+  .chart-list-row:focus-visible {
+    outline: 2px solid var(--spark);
+    outline-offset: -4px;
+  }
+
+  .chart-list-main {
+    min-width: 0;
+    display: grid;
+    gap: 7px;
+  }
+
+  .chart-list-title {
+    min-width: 0;
+    font-size: 18px;
+    font-weight: 800;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+
+  .chart-list-description {
+    min-width: 0;
+    color: var(--stone);
+    font-size: 13px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .chart-list-meta {
+    color: var(--stone);
+    font-size: 9.5px;
+    white-space: nowrap;
+  }
+
+  .chart-list-arrow {
+    width: 30px;
+    height: 30px;
+    border: 1px solid rgba(11, 15, 34, 0.18);
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    color: var(--stone);
+  }
+
+  .chart-list-arrow svg {
+    width: 15px;
+    height: 15px;
+    display: block;
+  }
+
+  .chart-list-row:hover .chart-list-arrow {
+    color: var(--glyph);
+    border-color: var(--glyph);
+    background: var(--paper);
+  }
+
+  .chart-card {
+    min-width: 0;
+    min-height: 260px;
+    padding: 18px;
+    display: grid;
+    align-content: start;
+    gap: 14px;
+    background: rgba(255, 255, 255, 0.96);
+    container-type: inline-size;
+  }
+
+  .chart-card:focus-visible {
+    outline: 2px solid var(--spark);
+    outline-offset: 3px;
+  }
+
+  .chart-card.is-expanded {
+    grid-column: 1 / -1;
+  }
+
+  .chart-head {
+    min-width: 0;
+    display: flex;
+    align-items: start;
+    justify-content: space-between;
+    gap: 14px;
+  }
+
+  .chart-title {
+    margin: 0;
+    color: var(--glyph);
+    font-family: "Inter", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    font-size: 18px;
+    font-weight: 800;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+
+  .chart-meta {
+    margin-top: 8px;
+    color: var(--stone);
+    font-size: 9.5px;
+  }
+
+  .chart-status {
+    flex: 0 0 auto;
+    padding: 5px 7px;
+    border: 1px solid rgba(11, 15, 34, 0.22);
+    border-radius: 2px;
+    color: var(--stone);
+    font-size: 9px;
+    line-height: 1;
+  }
+
+  .chart-status[data-state="ready"] {
+    border-color: rgba(15, 122, 67, 0.35);
+    color: var(--gain);
+    background: rgba(15, 122, 67, 0.06);
+  }
+
+  .chart-status[data-state="error"] {
+    border-color: rgba(200, 52, 27, 0.35);
+    color: var(--loss);
+    background: rgba(200, 52, 27, 0.06);
+  }
+
+  .chart-visual {
+    min-width: 0;
+    display: grid;
+    gap: 10px;
+  }
+
+  .chart-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+    overflow: visible;
+  }
+
+  .chart-grid-line {
+    stroke: rgba(11, 15, 34, 0.1);
+    stroke-width: 1;
+  }
+
+  .chart-axis-label {
+    fill: var(--stone);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 11px;
+    letter-spacing: 0;
+  }
+
+  .chart-axis-label-end {
+    text-anchor: end;
+  }
+
+  .chart-line {
+    filter: drop-shadow(0 1px 0 rgba(11, 15, 34, 0.08));
+  }
+
+  .chart-bar {
+    opacity: 0.9;
+  }
+
+  .chart-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+  }
+
+  .chart-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--stone);
+    font-size: 9.5px;
+  }
+
+  .chart-swatch {
+    width: 9px;
+    height: 9px;
+    border-radius: 1px;
+    box-shadow: 0 0 0 1px rgba(11, 15, 34, 0.16);
+  }
+
+  .chart-number,
+  .chart-delta {
+    min-height: 150px;
+    display: grid;
+    align-content: center;
+    gap: 12px;
+  }
+
+  .chart-number-value {
+    color: var(--glyph);
+    font-family: "Archivo Black", "Helvetica Neue", Arial, sans-serif;
+    font-size: 54px;
+    line-height: 0.95;
+    overflow-wrap: normal;
+    white-space: nowrap;
+  }
+
+  .chart-number-label {
+    color: var(--stone);
+    font-size: 10px;
+  }
+
+  .chart-change {
+    width: fit-content;
+    max-width: 100%;
+    padding: 8px 10px;
+    border: 1px solid rgba(11, 15, 34, 0.16);
+    border-radius: 2px;
+    color: var(--stone);
+    background: rgba(20, 42, 92, 0.045);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+
+  .chart-change[data-direction="up"] {
+    color: var(--gain);
+    background: rgba(15, 122, 67, 0.07);
+    border-color: rgba(15, 122, 67, 0.25);
+  }
+
+  .chart-change[data-direction="down"] {
+    color: var(--loss);
+    background: rgba(200, 52, 27, 0.07);
+    border-color: rgba(200, 52, 27, 0.25);
+  }
+
+  .chart-description {
+    margin: 0;
+    color: var(--stone);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .chart-error,
+  .chart-empty {
+    min-height: 160px;
+    display: grid;
+    place-items: center;
+    color: var(--loss);
+    background: rgba(200, 52, 27, 0.055);
+    border: 1px solid rgba(200, 52, 27, 0.2);
+    border-radius: 2px;
+    padding: 18px;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+
+  .chart-empty {
+    color: var(--stone);
+    background: rgba(20, 42, 92, 0.045);
+    border-color: rgba(11, 15, 34, 0.12);
+  }
+
+  @container (max-width: 520px) {
+    .chart-number-value {
+      font-size: 42px;
+    }
+  }
+
+  @container (max-width: 420px) {
+    .chart-number-value {
+      font-size: 34px;
+    }
   }
 
   .provider-list {
@@ -1826,7 +2640,8 @@ const DASHBOARD_STYLES = `
 
   @media (max-width: 880px) {
     .summary,
-    .account-grid {
+    .account-grid,
+    .charts-grid {
       grid-template-columns: 1fr;
     }
 
@@ -1875,8 +2690,17 @@ const DASHBOARD_STYLES = `
     }
 
     .account-head,
-    .balance-row {
+    .balance-row,
+    .chart-list-row {
       grid-template-columns: 1fr;
+    }
+
+    .chart-list-meta {
+      white-space: normal;
+    }
+
+    .chart-list-arrow {
+      display: none;
     }
 
     .transaction-toolbar {

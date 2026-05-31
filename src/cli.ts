@@ -1,10 +1,18 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
+import { basename } from "node:path";
 import { select } from "@inquirer/prompts";
 import chalk from "chalk";
 import { Command, Option } from "commander";
 import open from "open";
 import { runAuthFlow, type AuthReadyEvent } from "./auth.js";
+import {
+  chartKinds,
+  chartPresetIds,
+  createChart,
+  listCharts,
+  runCharts
+} from "./charts.js";
 import {
   clearLinkedAccount,
   configPath,
@@ -56,6 +64,7 @@ program
 Local SQLite cache:
   penny-pincher sync       Hydrates ~/.penny-pincher/penny.db from Plaid/backend.
   penny-pincher cache ...  Reads the encrypted local cache without calling Plaid.
+  penny-pincher chart ...  Creates and runs local JS-powered dashboard charts.
   penny-pincher dashboard  Opens a local dashboard of linked accounts and transactions.
 
 If the SQLite DB is deleted, run penny-pincher sync to rebuild it. The cache key lives in ~/.penny-pincher/config.json.
@@ -237,6 +246,90 @@ program
     }));
   });
 
+const chartCommand = program
+  .command("chart")
+  .description("Create and run local JS-powered dashboard charts.");
+
+chartCommand
+  .command("create")
+  .description("Create or replace a local chart definition and processor.")
+  .argument("<id>", "Stable chart id, using lowercase letters, numbers, dashes, or underscores.")
+  .addOption(new Option("--kind <kind>", `Chart kind (${chartKinds.join(", ")}).`).choices([...chartKinds]))
+  .option("--title <title>", "Human-readable chart title.")
+  .option("--description <description>", "Short chart description.")
+  .addOption(new Option("--preset <preset>", `Starter processor preset (${chartPresetIds.join(", ")}).`).choices([...chartPresetIds]))
+  .option("--processor <path>", "Path to a JS module to copy into the local chart store.")
+  .option("--code <code>", "Inline JS module source. It should export a default processor function.")
+  .option("--options <json>", "JSON object passed to the processor as context.options.", parseJsonObject)
+  .option("--replace", "Overwrite an existing chart with the same id.")
+  .addOption(jsonOption())
+  .action(async (id, options) => {
+    const chart = await createChart({
+      id,
+      kind: options.kind,
+      title: options.title,
+      description: options.description,
+      preset: options.preset,
+      processorPath: options.processor,
+      code: options.code,
+      options: options.options,
+      replace: Boolean(options.replace)
+    });
+
+    if (options.json) {
+      printJson({
+        ok: true,
+        chart
+      });
+      return;
+    }
+
+    console.error(chalk.green(`Created chart ${chart.id}.`));
+    console.error(chalk.dim(`Processor: ${chart.processorPath}`));
+  });
+
+chartCommand
+  .command("list")
+  .description("List local dashboard chart definitions.")
+  .addOption(jsonOption())
+  .action(async (options) => {
+    const charts = await listCharts();
+    if (options.json) {
+      printJson({
+        ok: true,
+        charts
+      });
+      return;
+    }
+
+    for (const chart of charts) {
+      console.error(`${chart.id}\t${chart.kind}\t${chart.title}`);
+    }
+  });
+
+chartCommand
+  .command("run")
+  .description("Run one chart or all local dashboard charts against the SQLite cache.")
+  .argument("[id]", "Chart id to run.")
+  .addOption(jsonOption())
+  .action(async (id, options) => {
+    const charts = await runCharts({ id });
+    if (options.json) {
+      printJson({
+        ok: true,
+        charts
+      });
+      return;
+    }
+
+    for (const chart of charts) {
+      console.error(`${chart.ok ? "ok" : "error"}\t${chart.id}\t${chart.title}`);
+      if (chart.error) {
+        console.error(chalk.red(chart.error.message));
+      }
+    }
+  });
+
 program
   .command("identity")
   .description("Print owner identity data for linked accounts.")
@@ -333,6 +426,12 @@ main().catch((error) => {
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  const invokedAsDashboard = basename(process.argv[1] ?? "").includes("penny-pincher-dashboard");
+  if (invokedAsDashboard && args.length === 0) {
+    await program.parseAsync(["node", "penny-pincher", "dashboard"]);
+    return;
+  }
+
   if (args.length === 0 || args.every((arg) => arg === "--json")) {
     printJson(await getReadinessReport());
     return;
@@ -480,6 +579,19 @@ function parseInteger(value: string): number {
   }
 
   return parsed;
+}
+
+function parseJsonObject(value: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Fall through to a normalized CLI error.
+  }
+
+  throw new CliError("invalid_json", "--options must be a JSON object.");
 }
 
 function boundedInteger(value: number, label: string, min: number, max: number): number {

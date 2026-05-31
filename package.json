@@ -1,6 +1,6 @@
 {
   "name": "penny-pincher",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "Agent-friendly CLI for reading bank data through Plaid.",
   "type": "module",
   "homepage": "https://penny-pincher-cli.vercel.app/",
@@ -12,7 +12,8 @@
     "url": "https://github.com/jayhack/penny-pincher/issues"
   },
   "bin": {
-    "penny-pincher": "dist/cli.js"
+    "penny-pincher": "dist/cli.js",
+    "penny-pincher-dashboard": "dist/cli.js"
   },
   "files": [
     "dist",

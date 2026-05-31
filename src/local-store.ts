@@ -60,6 +60,18 @@ export interface NetWorthSeries {
   method: "balance-reconstruction";
 }
 
+export interface LocalWarehouse {
+  databasePath: string;
+  encrypted: true;
+  generatedAt: string;
+  summary: ReturnType<typeof readSummary>;
+  accounts: JsonRecord[];
+  transactions: JsonRecord[];
+  holdings: JsonRecord[];
+  securities: JsonRecord[];
+  investmentTransactions: JsonRecord[];
+}
+
 interface TransactionsSyncResult {
   accounts: JsonRecord[];
   added: JsonRecord[];
@@ -223,6 +235,39 @@ export async function getLocalCacheStatus() {
       encrypted: true,
       hasKey: true,
       ...readSummary(db)
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export async function readLocalWarehouse(): Promise<LocalWarehouse> {
+  const config = await loadConfig();
+  if (!config.localDatabaseKey) {
+    throw new Error("Local database key is missing. Run `penny-pincher sync` first.");
+  }
+
+  if (!(await localDatabaseExists())) {
+    throw new Error("Local database does not exist. Run `penny-pincher sync` first.");
+  }
+
+  const localDatabaseKey = config.localDatabaseKey;
+  const db = await openLocalDatabase();
+  try {
+    return {
+      databasePath: localDatabasePath,
+      encrypted: true,
+      generatedAt: new Date().toISOString(),
+      summary: readSummary(db),
+      accounts: readEncryptedRows(db, "accounts", localDatabaseKey)
+        .map((row) => enrichWithItem(row.value, row.itemKey, db, localDatabaseKey)),
+      transactions: readEncryptedRows(db, "transactions", localDatabaseKey)
+        .map((row) => enrichWithItem(row.value, row.itemKey, db, localDatabaseKey)),
+      holdings: readEncryptedRows(db, "investment_holdings", localDatabaseKey)
+        .map((row) => enrichWithItem(row.value, row.itemKey, db, localDatabaseKey)),
+      securities: readEncryptedRows(db, "securities", localDatabaseKey).map((row) => row.value),
+      investmentTransactions: readEncryptedRows(db, "investment_transactions", localDatabaseKey)
+        .map((row) => enrichWithItem(row.value, row.itemKey, db, localDatabaseKey))
     };
   } finally {
     db.close();
@@ -906,6 +951,7 @@ async function openLocalDatabase(): Promise<LocalDatabase> {
   const { DatabaseSync } = await loadNodeSqlite();
   const db = new DatabaseSync(localDatabasePath);
   await chmod(localDatabasePath, 0o600).catch(() => undefined);
+  db.exec("PRAGMA busy_timeout = 3000");
   db.exec("PRAGMA journal_mode = DELETE");
   db.exec("PRAGMA foreign_keys = ON");
   migrate(db);
