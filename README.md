@@ -81,6 +81,8 @@ Penny Pincher has two data paths:
 
 The cache is intentionally explicit. `penny-pincher sync` is the writer: it pulls data for every linked Item and stores encrypted rows in SQLite. Normal live API reads do not write through to SQLite, and the dashboard Refresh button currently re-reads the local dashboard API from the existing DB; it does not call Plaid or hydrate the cache.
 
+The SQLite cache uses Node's built-in `node:sqlite` module, so it does not install or build a native npm SQLite addon. Penny Pincher requires Node `>=22.5.0` for local cache commands.
+
 Recommended agent flow:
 
 ```sh

@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { access, chmod, mkdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
 import { postSignedDataRequest, resolveBackendUrl } from "./backend.js";
 import {
   configDir,
@@ -20,7 +20,7 @@ import {
 import { createPlaidClient } from "./plaid.js";
 
 type JsonRecord = Record<string, unknown>;
-type LocalDatabase = Database.Database;
+type LocalDatabase = DatabaseSync;
 
 export const localDatabasePath = join(configDir, "penny.db");
 
@@ -452,7 +452,7 @@ function applyTransactionsSyncPage(
   page: TransactionsSyncResult,
   syncedAt: string
 ) {
-  const apply = db.transaction(() => {
+  withTransaction(db, () => {
     for (const account of page.accounts) {
       upsertAccount(db, itemKey, account, localDatabaseKey, syncedAt);
     }
@@ -465,8 +465,6 @@ function applyTransactionsSyncPage(
       removeTransaction(db, itemKey, removed, localDatabaseKey, syncedAt);
     }
   });
-
-  apply();
 }
 
 function replaceInvestmentHoldings(
@@ -476,7 +474,7 @@ function replaceInvestmentHoldings(
   result: InvestmentHoldingsResult,
   syncedAt: string
 ) {
-  const replace = db.transaction(() => {
+  withTransaction(db, () => {
     db.prepare("DELETE FROM investment_holdings WHERE item_key = ?").run(itemKey);
 
     for (const account of result.accounts) {
@@ -491,8 +489,6 @@ function replaceInvestmentHoldings(
       upsertHolding(db, itemKey, holding, localDatabaseKey, syncedAt);
     }
   });
-
-  replace();
 }
 
 function applyInvestmentTransactionsPage(
@@ -502,7 +498,7 @@ function applyInvestmentTransactionsPage(
   page: InvestmentTransactionsResult,
   syncedAt: string
 ) {
-  const apply = db.transaction(() => {
+  withTransaction(db, () => {
     for (const account of page.accounts) {
       upsertAccount(db, itemKey, account, localDatabaseKey, syncedAt);
     }
@@ -515,8 +511,6 @@ function applyInvestmentTransactionsPage(
       upsertInvestmentTransaction(db, itemKey, transaction, localDatabaseKey, syncedAt);
     }
   });
-
-  apply();
 }
 
 function upsertItem(
@@ -574,7 +568,7 @@ function upsertTransaction(
 
   const accountId = stringValue(transaction.account_id);
   const transactionKey = localBlindIndex("transaction", transactionId, localDatabaseKey);
-  const accountKey = accountId ? localBlindIndex("account", accountId, localDatabaseKey) : undefined;
+  const accountKey = accountId ? localBlindIndex("account", accountId, localDatabaseKey) : null;
   db.prepare(`
     INSERT INTO transactions (transaction_key, item_key, account_key, payload, deleted_at, updated_at)
     VALUES (?, ?, ?, ?, NULL, ?)
@@ -700,8 +694,8 @@ function upsertInvestmentTransaction(
   `).run(
     localBlindIndex("investment_transaction", transactionId, localDatabaseKey),
     itemKey,
-    accountId ? localBlindIndex("account", accountId, localDatabaseKey) : undefined,
-    securityId ? localBlindIndex("security", securityId, localDatabaseKey) : undefined,
+    accountId ? localBlindIndex("account", accountId, localDatabaseKey) : null,
+    securityId ? localBlindIndex("security", securityId, localDatabaseKey) : null,
     encryptLocalJson(transaction, localDatabaseKey),
     updatedAt
   );
@@ -747,9 +741,9 @@ function writeSyncState(
   `).run(
     itemKey,
     kind,
-    state.cursor ? encryptLocalJson(state.cursor, localDatabaseKey) : undefined,
-    state.status,
-    state.lastSyncedAt
+    state.cursor ? encryptLocalJson(state.cursor, localDatabaseKey) : null,
+    state.status ?? null,
+    state.lastSyncedAt ?? null
   );
 }
 
@@ -909,12 +903,47 @@ async function openLocalDatabase(): Promise<LocalDatabase> {
   await mkdir(configDir, { recursive: true, mode: 0o700 });
   await chmod(configDir, 0o700).catch(() => undefined);
 
-  const db = new Database(localDatabasePath);
+  const { DatabaseSync } = await loadNodeSqlite();
+  const db = new DatabaseSync(localDatabasePath);
   await chmod(localDatabasePath, 0o600).catch(() => undefined);
-  db.pragma("journal_mode = DELETE");
-  db.pragma("foreign_keys = ON");
+  db.exec("PRAGMA journal_mode = DELETE");
+  db.exec("PRAGMA foreign_keys = ON");
   migrate(db);
   return db;
+}
+
+async function loadNodeSqlite(): Promise<typeof import("node:sqlite")> {
+  const originalEmitWarning = process.emitWarning;
+  process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
+    const type = typeof args[0] === "string" ? args[0] : undefined;
+    if (
+      type === "ExperimentalWarning"
+      && typeof warning === "string"
+      && warning.startsWith("SQLite is an experimental feature")
+    ) {
+      return;
+    }
+
+    return Reflect.apply(originalEmitWarning, process, [warning, ...args]) as void;
+  }) as typeof process.emitWarning;
+
+  try {
+    return await import("node:sqlite");
+  } finally {
+    process.emitWarning = originalEmitWarning;
+  }
+}
+
+function withTransaction<T>(db: LocalDatabase, callback: () => T): T {
+  db.exec("BEGIN");
+  try {
+    const result = callback();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 function migrate(db: LocalDatabase) {

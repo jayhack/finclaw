@@ -1,6 +1,6 @@
 {
   "name": "penny-pincher",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Agent-friendly CLI for reading bank data through Plaid.",
   "type": "module",
   "homepage": "https://penny-pincher-cli.vercel.app/",
@@ -35,11 +35,10 @@
   "author": "",
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.5.0"
   },
   "dependencies": {
     "@inquirer/prompts": "latest",
-    "better-sqlite3": "^12.10.0",
     "chalk": "latest",
     "commander": "latest",
     "dotenv": "latest",
@@ -49,7 +48,6 @@
     "zod": "latest"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.13",
     "@types/express": "latest",
     "@types/node": "latest",
     "@vercel/node": "^5.8.2",
