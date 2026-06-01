@@ -438,6 +438,7 @@ function renderDashboardPage(): string {
               <span>All Charts</span>
             </a>
           </div>
+          <a href="/charts" class="chart-back-link" id="chart-back-link">&lt; All Charts</a>
           <div id="chart-list" class="chart-list panel" hidden></div>
           <div id="charts" class="charts-grid"></div>
           <div id="charts-empty" class="empty panel" hidden>
@@ -862,12 +863,17 @@ function renderDashboardPage(): string {
           return wrap;
         }
 
-        wrap.append(drawTimeSeriesSvg(series, result));
+        const tooltip = document.createElement("div");
+        tooltip.className = "chart-tooltip";
+        tooltip.hidden = true;
+
+        wrap.append(drawTimeSeriesSvg(series, result, tooltip));
+        wrap.append(tooltip);
         wrap.append(renderLegend(series));
         return wrap;
       }
 
-      function drawTimeSeriesSvg(series, result) {
+      function drawTimeSeriesSvg(series, result, tooltip) {
         const width = 720;
         const height = 260;
         const padding = { top: 18, right: 18, bottom: 42, left: 72 };
@@ -890,6 +896,7 @@ function renderDashboardPage(): string {
         svg.setAttribute("role", "img");
         svg.setAttribute("aria-label", "Time series chart");
         svg.classList.add("chart-svg");
+        const hoverTargets = [];
 
         for (let i = 0; i <= 3; i += 1) {
           const yValue = minY + (rangeY * i) / 3;
@@ -904,7 +911,7 @@ function renderDashboardPage(): string {
         }
 
         if (result.display === "bar") {
-          drawBars(svg, series, xValues, xFor, yFor, minY);
+          drawBars(svg, series, xValues, xFor, yFor, minY, result, tooltip, hoverTargets);
         } else {
           for (const [index, item] of series.entries()) {
             const rawPoints = Array.isArray(item.points) ? item.points : [];
@@ -926,20 +933,57 @@ function renderDashboardPage(): string {
             path.classList.add("chart-line");
             svg.append(path);
           }
+
+          for (const [index, item] of series.entries()) {
+            const rawPoints = Array.isArray(item.points) ? item.points : [];
+            const color = item.color || defaultChartColor(index);
+            const seriesName = item.name || "Series " + (index + 1);
+            for (const point of rawPoints) {
+              if (typeof point.x !== "string" || typeof point.y !== "number" || !Number.isFinite(point.y)) continue;
+              const cx = xFor(point.x);
+              const cy = yFor(point.y);
+              const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+              marker.setAttribute("cx", cx.toFixed(2));
+              marker.setAttribute("cy", cy.toFixed(2));
+              marker.setAttribute("r", "2.4");
+              marker.setAttribute("fill", color);
+              marker.classList.add("chart-point-marker");
+              svg.append(marker);
+
+              const hit = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+              hit.setAttribute("cx", cx.toFixed(2));
+              hit.setAttribute("cy", cy.toFixed(2));
+              hit.setAttribute("r", "9");
+              hit.setAttribute("fill", "transparent");
+              hit.setAttribute("tabindex", "0");
+              hit.classList.add("chart-hit-area");
+              attachChartTooltip(hit, tooltip, { seriesName, x: point.x, y: point.y, color }, result);
+              svg.append(hit);
+              hoverTargets.push({
+                type: "point",
+                x: cx,
+                y: cy,
+                datum: { seriesName, x: point.x, y: point.y, color }
+              });
+            }
+          }
         }
 
+        attachChartSvgTooltip(svg, tooltip, hoverTargets, result, width, height);
         return svg;
       }
 
-      function drawBars(svg, series, xValues, xFor, yFor, minY) {
+      function drawBars(svg, series, xValues, xFor, yFor, minY, result, tooltip, hoverTargets) {
         const groupWidth = Math.max(8, Math.min(34, 420 / Math.max(1, xValues.length)));
         const barWidth = Math.max(3, groupWidth / Math.max(1, series.length) - 2);
         const baseY = yFor(Math.max(0, minY));
 
         for (const [seriesIndex, item] of series.entries()) {
           const points = Array.isArray(item.points) ? item.points : [];
+          const color = item.color || defaultChartColor(seriesIndex);
+          const seriesName = item.name || "Series " + (seriesIndex + 1);
           for (const point of points) {
-            if (typeof point.x !== "string" || typeof point.y !== "number") continue;
+            if (typeof point.x !== "string" || typeof point.y !== "number" || !Number.isFinite(point.y)) continue;
             const centerX = xFor(point.x);
             const x = centerX - groupWidth / 2 + seriesIndex * (barWidth + 2);
             const y = yFor(Math.max(0, point.y));
@@ -949,11 +993,141 @@ function renderDashboardPage(): string {
             rect.setAttribute("width", barWidth.toFixed(2));
             rect.setAttribute("height", Math.max(1, Math.abs(baseY - y)).toFixed(2));
             rect.setAttribute("rx", "1");
-            rect.setAttribute("fill", item.color || defaultChartColor(seriesIndex));
+            rect.setAttribute("fill", color);
             rect.classList.add("chart-bar");
             svg.append(rect);
+
+            const hitWidth = Math.max(8, barWidth + 4);
+            const hit = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            hit.setAttribute("x", (x - (hitWidth - barWidth) / 2).toFixed(2));
+            hit.setAttribute("y", (Math.min(y, baseY) - 4).toFixed(2));
+            hit.setAttribute("width", hitWidth.toFixed(2));
+            hit.setAttribute("height", Math.max(10, Math.abs(baseY - y) + 8).toFixed(2));
+            hit.setAttribute("fill", "transparent");
+            hit.setAttribute("tabindex", "0");
+            hit.classList.add("chart-hit-area");
+            attachChartTooltip(hit, tooltip, { seriesName, x: point.x, y: point.y, color }, result);
+            svg.append(hit);
+            hoverTargets.push({
+              type: "bar",
+              x0: x - (hitWidth - barWidth) / 2,
+              x1: x - (hitWidth - barWidth) / 2 + hitWidth,
+              y0: Math.min(y, baseY) - 4,
+              y1: Math.min(y, baseY) - 4 + Math.max(10, Math.abs(baseY - y) + 8),
+              datum: { seriesName, x: point.x, y: point.y, color }
+            });
           }
         }
+      }
+
+      function attachChartSvgTooltip(svg, tooltip, targets, result, width, height) {
+        if (!targets.length) {
+          return;
+        }
+
+        const move = (event) => {
+          const target = nearestChartTarget(svg, targets, event, width, height);
+          if (!target) {
+            tooltip.hidden = true;
+            return;
+          }
+
+          showChartTooltip(tooltip, target.datum, result, event, svg);
+        };
+
+        svg.addEventListener("mousemove", move);
+        svg.addEventListener("pointermove", move);
+        svg.addEventListener("mouseleave", () => { tooltip.hidden = true; });
+        svg.addEventListener("pointerleave", () => { tooltip.hidden = true; });
+      }
+
+      function nearestChartTarget(svg, targets, event, width, height) {
+        const rect = svg.getBoundingClientRect();
+        const x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * width;
+        const y = ((event.clientY - rect.top) / Math.max(1, rect.height)) * height;
+        let best;
+        let bestDistance = Number.POSITIVE_INFINITY;
+
+        for (const target of targets) {
+          if (target.type === "bar") {
+            if (x >= target.x0 && x <= target.x1 && y >= target.y0 && y <= target.y1) {
+              return target;
+            }
+            continue;
+          }
+
+          const distance = Math.hypot(target.x - x, target.y - y);
+          if (distance < bestDistance) {
+            best = target;
+            bestDistance = distance;
+          }
+        }
+
+        return bestDistance <= 16 ? best : undefined;
+      }
+
+      function attachChartTooltip(node, tooltip, datum, result) {
+        const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+        title.textContent = datum.seriesName + " · " + formatAxisDate(datum.x) + " · " + formatChartValue(datum.y, result);
+        node.append(title);
+        node.setAttribute("aria-label", title.textContent);
+
+        node.addEventListener("pointerenter", (event) => showChartTooltip(tooltip, datum, result, event, node));
+        node.addEventListener("pointermove", (event) => positionChartTooltip(tooltip, event, node));
+        node.addEventListener("pointerleave", () => hideChartTooltip(tooltip, node));
+        node.addEventListener("mouseenter", (event) => showChartTooltip(tooltip, datum, result, event, node));
+        node.addEventListener("mousemove", (event) => positionChartTooltip(tooltip, event, node));
+        node.addEventListener("mouseleave", () => hideChartTooltip(tooltip, node));
+        node.addEventListener("focus", (event) => showChartTooltip(tooltip, datum, result, event, node));
+        node.addEventListener("blur", () => hideChartTooltip(tooltip, node));
+      }
+
+      function showChartTooltip(tooltip, datum, result, event, node) {
+        const label = document.createElement("div");
+        label.className = "chart-tooltip-label";
+        const swatch = document.createElement("span");
+        swatch.className = "chart-tooltip-swatch";
+        swatch.style.background = datum.color;
+        const name = document.createElement("span");
+        name.textContent = datum.seriesName;
+        label.append(swatch, name);
+
+        const value = document.createElement("div");
+        value.className = "chart-tooltip-value";
+        value.textContent = formatChartValue(datum.y, result);
+
+        const date = document.createElement("div");
+        date.className = "chart-tooltip-date mono-up";
+        date.textContent = formatAxisDate(datum.x);
+
+        tooltip.replaceChildren(label, value, date);
+        tooltip.hidden = false;
+        node.classList.add("is-hovered");
+        positionChartTooltip(tooltip, event, node);
+      }
+
+      function hideChartTooltip(tooltip, node) {
+        tooltip.hidden = true;
+        node.classList.remove("is-hovered");
+      }
+
+      function positionChartTooltip(tooltip, event, node) {
+        const wrap = tooltip.parentElement;
+        if (!wrap || tooltip.hidden) {
+          return;
+        }
+
+        const wrapRect = wrap.getBoundingClientRect();
+        const nodeRect = node.getBoundingClientRect();
+        const clientX = typeof event.clientX === "number" ? event.clientX : nodeRect.left + nodeRect.width / 2;
+        const clientY = typeof event.clientY === "number" ? event.clientY : nodeRect.top + nodeRect.height / 2;
+        const tooltipRect = tooltip.getBoundingClientRect();
+        const maxX = Math.max(8, wrapRect.width - tooltipRect.width - 8);
+        const maxY = Math.max(8, wrapRect.height - tooltipRect.height - 8);
+        const nextX = Math.min(Math.max(8, clientX - wrapRect.left + 12), maxX);
+        const nextY = Math.min(Math.max(8, clientY - wrapRect.top - tooltipRect.height - 12), maxY);
+        tooltip.style.left = nextX + "px";
+        tooltip.style.top = nextY + "px";
       }
 
       function renderLegend(series) {
@@ -1531,15 +1705,15 @@ const DASHBOARD_STYLES = `
     position: sticky;
     top: 0;
     z-index: 50;
-    border-bottom: 1px solid var(--glyph);
-    background: rgba(255, 255, 255, 0.94);
-    backdrop-filter: blur(12px);
+    border-bottom: 1px solid rgba(11, 15, 34, 0.12);
+    background: rgba(255, 255, 255, 0.82);
+    backdrop-filter: blur(8px);
   }
 
   .top-bar-inner {
-    max-width: 1100px;
+    max-width: 1280px;
     margin: 0 auto;
-    padding: 16px 24px;
+    padding: 9px clamp(18px, 4vw, 52px);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1549,26 +1723,27 @@ const DASHBOARD_STYLES = `
   .brand-link {
     display: inline-flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     min-width: 0;
     color: var(--glyph);
+    opacity: 0.78;
   }
 
   .brand-link svg {
+    width: 20px;
+    height: 20px;
     flex: 0 0 auto;
   }
 
   .brand-display {
     font-family: "Archivo Black", "Helvetica Neue", Arial, sans-serif;
     font-weight: 900;
-    letter-spacing: -0.02em;
+    letter-spacing: 0.01em;
     text-transform: uppercase;
     line-height: 1;
     color: var(--glyph);
-    text-shadow:
-      2px 2px 0 var(--bloom),
-      4px 4px 0 rgba(8, 22, 60, 0.18);
-    font-size: clamp(15px, 2.2vw, 20px);
+    text-shadow: none;
+    font-size: 13px;
     margin-right: 4px;
     white-space: nowrap;
   }
@@ -1577,7 +1752,7 @@ const DASHBOARD_STYLES = `
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
   }
 
@@ -1615,13 +1790,14 @@ const DASHBOARD_STYLES = `
   .btn-primary {
     background: var(--glyph);
     color: #fff;
-    padding: 9px 14px;
-    border: 1.5px solid var(--glyph);
+    min-height: 30px;
+    padding: 6px 9px;
+    border: 1px solid var(--glyph);
     border-radius: 2px;
     font-family: "JetBrains Mono", monospace;
     text-transform: uppercase;
-    letter-spacing: 0.14em;
-    font-size: 11px;
+    letter-spacing: 0.12em;
+    font-size: 9px;
     font-weight: 700;
     display: inline-flex;
     align-items: center;
@@ -1636,23 +1812,24 @@ const DASHBOARD_STYLES = `
   }
 
   .btn-primary svg {
-    width: 15px;
-    height: 15px;
+    width: 13px;
+    height: 13px;
     stroke: currentColor;
     display: block;
     flex: 0 0 auto;
   }
 
   .btn-secondary {
-    background: var(--paper);
+    background: rgba(255, 255, 255, 0.72);
     color: var(--glyph);
-    padding: 9px 14px;
-    border: 1.5px solid var(--glyph);
+    min-height: 30px;
+    padding: 6px 9px;
+    border: 1px solid var(--glyph);
     border-radius: 2px;
     font-family: "JetBrains Mono", monospace;
     text-transform: uppercase;
-    letter-spacing: 0.14em;
-    font-size: 11px;
+    letter-spacing: 0.12em;
+    font-size: 9px;
     font-weight: 700;
     display: inline-flex;
     align-items: center;
@@ -1672,8 +1849,8 @@ const DASHBOARD_STYLES = `
   }
 
   .btn-secondary svg {
-    width: 15px;
-    height: 15px;
+    width: 13px;
+    height: 13px;
     stroke: currentColor;
     display: block;
     flex: 0 0 auto;
@@ -1860,6 +2037,23 @@ const DASHBOARD_STYLES = `
     margin-top: 0;
   }
 
+  .is-chart-focus #ca-bg,
+  .is-chart-focus footer {
+    display: none;
+  }
+
+  .is-chart-focus .top-bar {
+    position: static;
+  }
+
+  .is-chart-focus main {
+    max-width: none;
+    min-height: calc(100vh - 49px);
+    padding: clamp(18px, 4vw, 52px);
+    display: grid;
+    place-items: center;
+  }
+
   .overview-stack {
     display: grid;
   }
@@ -1934,8 +2128,46 @@ const DASHBOARD_STYLES = `
     margin-top: 0;
   }
 
+  .is-chart-focus .charts-section {
+    width: 100%;
+  }
+
+  .is-chart-focus .charts-section > .section-head {
+    display: none;
+  }
+
+  .chart-back-link {
+    display: none;
+  }
+
+  .is-chart-focus .chart-back-link {
+    width: min(1280px, 100%);
+    margin: 0 auto 10px;
+    display: inline-flex;
+    align-items: center;
+    color: var(--stone);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    line-height: 1;
+    text-decoration: none;
+    text-transform: uppercase;
+  }
+
+  .is-chart-focus .chart-back-link:hover {
+    color: var(--glyph);
+  }
+
+  .is-chart-focus .chart-back-link:focus-visible {
+    outline: 2px solid var(--spark);
+    outline-offset: 5px;
+  }
+
   .is-chart-focus .charts-grid {
     grid-template-columns: 1fr;
+    width: min(1280px, 100%);
+    margin: 0 auto;
   }
 
   .is-chart-focus .chart-card {
@@ -2099,6 +2331,7 @@ const DASHBOARD_STYLES = `
 
   .chart-visual {
     min-width: 0;
+    position: relative;
     display: grid;
     gap: 10px;
   }
@@ -2132,6 +2365,83 @@ const DASHBOARD_STYLES = `
 
   .chart-bar {
     opacity: 0.9;
+  }
+
+  .chart-point-marker {
+    opacity: 0.72;
+    stroke: var(--paper);
+    stroke-width: 1.5;
+  }
+
+  .chart-hit-area {
+    cursor: crosshair;
+    pointer-events: all;
+  }
+
+  .chart-hit-area:focus {
+    outline: none;
+  }
+
+  .chart-hit-area.is-hovered {
+    stroke: var(--glyph);
+    stroke-width: 1.5;
+    stroke-opacity: 0.28;
+  }
+
+  .chart-tooltip {
+    position: absolute;
+    z-index: 4;
+    min-width: 128px;
+    max-width: 240px;
+    padding: 9px 10px;
+    border: 1px solid var(--glyph);
+    border-radius: 2px;
+    background: rgba(11, 15, 34, 0.95);
+    color: #fff;
+    box-shadow: 3px 3px 0 rgba(224, 74, 20, 0.22);
+    pointer-events: none;
+  }
+
+  .chart-tooltip-label {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: rgba(255, 255, 255, 0.84);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+
+  .chart-tooltip-label span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chart-tooltip-swatch {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    border-radius: 1px;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.36);
+  }
+
+  .chart-tooltip-value {
+    margin-top: 7px;
+    color: #fff;
+    font-family: "Archivo Black", "Helvetica Neue", Arial, sans-serif;
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  .chart-tooltip-date {
+    margin-top: 6px;
+    color: var(--bloom);
+    font-size: 8.5px;
   }
 
   .chart-legend {
