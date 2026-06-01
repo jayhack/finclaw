@@ -403,25 +403,29 @@ function renderDashboardPage(): string {
               </svg>
               <span>Refresh</span>
             </button>
+            <a href="/connect" class="btn-primary" id="add-institution" title="Add account">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+              <span>Add Account</span>
+            </a>
           </div>
         </div>
       </header>
 
       <main>
-        <section class="dashboard-section dashboard-section-first linked-section" aria-labelledby="institutions-heading">
-          <div class="section-head linked-head">
-            <div class="section-title-row">
-              <h1 class="section-title" id="institutions-heading">Linked Institutions</h1>
-              <a href="/connect" class="btn-primary btn-compact" id="add-institution" title="Add account">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <section class="dashboard-section dashboard-section-first linked-section overview-section" aria-label="Dashboard overview">
+          <div class="overview-stack">
+            <a href="/charts" class="chart-summary-link" id="overview-charts-link">
+              <span class="chart-summary-label" id="overview-chart-count">0 charts</span>
+              <span class="chart-summary-arrow" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path d="M5 12h14M13 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
-                <span>Add Account</span>
-              </a>
-            </div>
+              </span>
+            </a>
           </div>
           <div id="error" class="error-box" hidden></div>
-          <div class="institutions" id="institutions"></div>
         </section>
 
         <section class="dashboard-section charts-section" aria-labelledby="charts-heading">
@@ -447,6 +451,9 @@ function renderDashboardPage(): string {
 
         <section class="dashboard-section accounts-section" aria-label="Accounts">
           <div id="accounts-view">
+            <div class="section-head accounts-head">
+              <h2 class="section-title" id="accounts-heading">Accounts</h2>
+            </div>
             <div id="accounts" class="provider-list" data-testid="accounts-grid"></div>
             <div id="empty" class="empty panel" hidden>
               <div>
@@ -525,7 +532,8 @@ function renderDashboardPage(): string {
         error: document.getElementById("error"),
         statusPill: document.getElementById("status-pill"),
         statusText: document.getElementById("status-text"),
-        institutions: document.getElementById("institutions"),
+        overviewChartsLink: document.getElementById("overview-charts-link"),
+        overviewChartCount: document.getElementById("overview-chart-count"),
         chartsIndexLink: document.getElementById("charts-index-link"),
         chartList: document.getElementById("chart-list"),
         charts: document.getElementById("charts"),
@@ -576,13 +584,13 @@ function renderDashboardPage(): string {
       }
 
       function renderDashboard(payload) {
-        const status = payload.status || {};
         const groups = (Array.isArray(payload.accountGroups) ? payload.accountGroups : [])
           .slice()
           .sort((a, b) => groupBalanceTotal(b) - groupBalanceTotal(a));
+        const charts = Array.isArray(payload.charts) ? payload.charts : [];
 
-        renderInstitutions(groups, status);
-        renderCharts(Array.isArray(payload.charts) ? payload.charts : []);
+        renderDashboardSummary(charts);
+        renderCharts(charts);
         renderAccounts(groups);
       }
 
@@ -599,21 +607,27 @@ function renderDashboardPage(): string {
         }, 0);
       }
 
-      function renderInstitutions(groups, status) {
-        els.institutions.replaceChildren();
-        const items = groups.length ? groups.map((group) => group.item || {}) : Array.isArray(status.items) ? status.items : [];
+      function renderDashboardSummary(charts) {
+        const chartText = charts.length === 1 ? "1 chart" : charts.length + " charts";
 
-        for (const item of items) {
-          const chip = document.createElement("div");
-          chip.className = "institution panel";
-          const name = document.createElement("span");
-          name.textContent = item.institutionName || item.institutionId || "Linked institution";
-          chip.append(name);
-          els.institutions.append(chip);
+        if (els.overviewChartCount) {
+          els.overviewChartCount.textContent = chartText;
+        }
+
+        if (els.overviewChartsLink) {
+          els.overviewChartsLink.setAttribute("aria-label", "Open " + chartText);
         }
       }
 
       function renderCharts(charts) {
+        if (!state.chartId && !state.chartsIndex) {
+          els.charts.replaceChildren();
+          els.charts.hidden = true;
+          els.chartList.hidden = true;
+          els.chartsEmpty.hidden = true;
+          return;
+        }
+
         els.charts.hidden = false;
         els.chartList.hidden = true;
         els.chartList.replaceChildren();
@@ -1846,6 +1860,67 @@ const DASHBOARD_STYLES = `
     margin-top: 0;
   }
 
+  .overview-stack {
+    display: grid;
+  }
+
+  .chart-summary-link {
+    min-height: 72px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 4px 0 22px;
+    border-bottom: 1px solid rgba(11, 15, 34, 0.18);
+    color: var(--glyph);
+    text-decoration: none;
+  }
+
+  .chart-summary-link:hover .chart-summary-label {
+    color: var(--sovereign);
+  }
+
+  .chart-summary-link:focus-visible {
+    outline: 2px solid var(--spark);
+    outline-offset: 5px;
+  }
+
+  .chart-summary-label {
+    min-width: 0;
+    font-family: "Archivo Black", "Helvetica Neue", Arial, sans-serif;
+    font-size: clamp(1.55rem, 3.4vw, 2.35rem);
+    font-weight: 900;
+    line-height: 1;
+    overflow-wrap: anywhere;
+  }
+
+  .chart-summary-arrow {
+    flex: 0 0 auto;
+    width: 34px;
+    height: 34px;
+    border: 1px solid rgba(11, 15, 34, 0.24);
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    color: var(--stone);
+  }
+
+  .chart-summary-arrow svg {
+    width: 17px;
+    height: 17px;
+    display: block;
+  }
+
+  .chart-summary-link:hover .chart-summary-arrow {
+    color: var(--glyph);
+    border-color: var(--glyph);
+    background: var(--lattice);
+  }
+
+  .charts-section {
+    display: none;
+  }
+
   .is-chart-focus .linked-section,
   .is-chart-focus .accounts-section,
   .is-charts-index .linked-section,
@@ -1855,6 +1930,7 @@ const DASHBOARD_STYLES = `
 
   .is-chart-focus .charts-section,
   .is-charts-index .charts-section {
+    display: block;
     margin-top: 0;
   }
 
@@ -1863,44 +1939,11 @@ const DASHBOARD_STYLES = `
   }
 
   .is-chart-focus .chart-card {
-    min-height: 520px;
+    min-height: 0;
   }
 
   .is-chart-focus .chart-svg {
     max-height: 480px;
-  }
-
-  .institutions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-
-  .institution {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    max-width: 100%;
-    min-height: 42px;
-    padding: 9px 12px;
-    color: var(--glyph);
-    font-size: 13.5px;
-    font-weight: 700;
-  }
-
-  .institution span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .institution small {
-    color: var(--stone);
-    font-family: "JetBrains Mono", ui-monospace, monospace;
-    font-size: 10px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    font-weight: 500;
   }
 
   .charts-grid {
