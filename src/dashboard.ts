@@ -1305,10 +1305,13 @@ function renderDashboardPage(): string {
         ].filter(Boolean).join(" · ");
         els.transactionError.hidden = true;
         els.transactionError.textContent = "";
-        els.transactionTableWrap.hidden = true;
+        document.body.classList.add("is-account-focus");
+        els.transactionTableWrap.hidden = false;
+        els.transactionTableWrap.setAttribute("aria-busy", "true");
         els.transactionEmpty.hidden = true;
         els.transactionRows.replaceChildren();
-        els.transactionLoading.hidden = false;
+        renderTransactionSkeleton();
+        els.transactionLoading.hidden = true;
         els.transactionsView.scrollIntoView({ block: "start" });
 
         try {
@@ -1323,14 +1326,18 @@ function renderDashboardPage(): string {
 
           renderTransactions(Array.isArray(body.transactions) ? body.transactions : []);
         } catch (error) {
+          els.transactionRows.replaceChildren();
+          els.transactionTableWrap.hidden = true;
           els.transactionError.textContent = error && error.message ? error.message : String(error);
           els.transactionError.hidden = false;
         } finally {
           els.transactionLoading.hidden = true;
+          els.transactionTableWrap.removeAttribute("aria-busy");
         }
       }
 
       function showAccountsView() {
+        document.body.classList.remove("is-account-focus");
         els.transactionsView.hidden = true;
         els.accountsView.hidden = false;
       }
@@ -1349,6 +1356,36 @@ function renderDashboardPage(): string {
             transactionCell(transaction.pending ? "Pending" : "Posted", "mono-up transaction-status"),
             renderAmountCell(transaction.amount, transaction.iso_currency_code)
           );
+          els.transactionRows.append(row);
+        }
+      }
+
+      function renderTransactionSkeleton() {
+        const widths = [
+          ["78%", "92%", "72%", "64%", "86%"],
+          ["68%", "82%", "58%", "70%", "74%"],
+          ["74%", "88%", "66%", "60%", "82%"],
+          ["62%", "76%", "70%", "66%", "78%"],
+          ["72%", "86%", "62%", "58%", "84%"]
+        ];
+
+        for (let rowIndex = 0; rowIndex < 5; rowIndex += 1) {
+          const row = document.createElement("tr");
+          row.className = "transaction-skeleton-row";
+
+          for (let colIndex = 0; colIndex < 5; colIndex += 1) {
+            const cell = document.createElement("td");
+            if (colIndex === 4) {
+              cell.className = "is-number";
+            }
+
+            const bar = document.createElement("span");
+            bar.className = "transaction-skeleton-bar";
+            bar.style.width = widths[rowIndex][colIndex];
+            cell.append(bar);
+            row.append(cell);
+          }
+
           els.transactionRows.append(row);
         }
       }
@@ -2118,7 +2155,8 @@ const DASHBOARD_STYLES = `
   .is-chart-focus .linked-section,
   .is-chart-focus .accounts-section,
   .is-charts-index .linked-section,
-  .is-charts-index .accounts-section {
+  .is-charts-index .accounts-section,
+  .is-account-focus .linked-section {
     display: none;
   }
 
@@ -2869,6 +2907,49 @@ const DASHBOARD_STYLES = `
 
   .transaction-table tbody tr:hover {
     background: var(--lattice);
+  }
+
+  .transaction-table-wrap[aria-busy="true"] .transaction-table tbody tr:hover {
+    background: transparent;
+  }
+
+  .transaction-skeleton-row td {
+    height: 56px;
+  }
+
+  .transaction-skeleton-bar {
+    position: relative;
+    display: block;
+    height: 12px;
+    max-width: 100%;
+    overflow: hidden;
+    border-radius: 2px;
+    background: rgba(124, 137, 165, 0.18);
+  }
+
+  .transaction-skeleton-bar::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65), transparent);
+    animation: skeleton-sheen 1.2s ease-in-out infinite;
+  }
+
+  .transaction-skeleton-row:nth-child(even) .transaction-skeleton-bar {
+    opacity: 0.72;
+  }
+
+  @keyframes skeleton-sheen {
+    100% {
+      transform: translateX(100%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .transaction-skeleton-bar::after {
+      animation: none;
+    }
   }
 
   .transaction-date {
