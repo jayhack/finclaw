@@ -176,20 +176,39 @@ export async function readLocalCache(kind: string, options: LocalReadOptions) {
     }
 
     if (kind === "holdings") {
+      const holdings = readEncryptedRows(db, "investment_holdings", localDatabaseKey);
+      const securities = readEncryptedRows(db, "securities", localDatabaseKey);
+      const accounts = readEncryptedRows(db, "accounts", localDatabaseKey);
       return {
         databasePath: localDatabasePath,
-        holdings: readEncryptedRows(db, "investment_holdings", localDatabaseKey)
-          .map((row) => enrichWithItem(row.value, row.itemKey, db, localDatabaseKey)),
-        securities: readEncryptedRows(db, "securities", localDatabaseKey).map((row) => row.value)
+        holdings: holdings.map((row) => enrichInvestmentRecord(
+          row.value,
+          row.itemKey,
+          db,
+          localDatabaseKey,
+          securities,
+          accounts
+        )),
+        securities: securities.map((row) => enrichWithItem(row.value, row.itemKey, db, localDatabaseKey)),
+        summary: summarizeCachedHoldings(holdings)
       };
     }
 
     if (kind === "investment-transactions") {
+      const securities = readEncryptedRows(db, "securities", localDatabaseKey);
+      const accounts = readEncryptedRows(db, "accounts", localDatabaseKey);
       return {
         databasePath: localDatabasePath,
         investmentTransactions: filterByDate(
           readEncryptedRows(db, "investment_transactions", localDatabaseKey)
-            .map((row) => enrichWithItem(row.value, row.itemKey, db, localDatabaseKey)),
+            .map((row) => enrichInvestmentRecord(
+              row.value,
+              row.itemKey,
+              db,
+              localDatabaseKey,
+              securities,
+              accounts
+            )),
           options
         )
           .sort((left, right) => recordDate(right).localeCompare(recordDate(left)))
@@ -1076,6 +1095,49 @@ function enrichWithItem(value: JsonRecord, itemKey: string, db: LocalDatabase, l
     institutionName: item.institutionName,
     institutionId: item.institutionId,
     ...value
+  };
+}
+
+/**
+ * Plaid returns current holdings separately from security metadata and account
+ * records. Keep the original payload intact, but attach the matching cached
+ * records so an offline cache read is self-describing. The item key is part of
+ * each lookup because Plaid IDs are only meaningful within an Item.
+ */
+function enrichInvestmentRecord(
+  value: JsonRecord,
+  itemKey: string,
+  db: LocalDatabase,
+  localDatabaseKey: string,
+  securities: Array<{ itemKey: string; value: JsonRecord }>,
+  accounts: Array<{ itemKey: string; value: JsonRecord }>
+): JsonRecord {
+  const securityId = stringValue(value.security_id);
+  const accountId = stringValue(value.account_id);
+  const security = securityId
+    ? securities.find((row) => row.itemKey === itemKey && stringValue(row.value.security_id) === securityId)?.value
+    : undefined;
+  const account = accountId
+    ? accounts.find((row) => row.itemKey === itemKey && stringValue(row.value.account_id) === accountId)?.value
+    : undefined;
+
+  return {
+    ...enrichWithItem(value, itemKey, db, localDatabaseKey),
+    ...(security ? { security } : {}),
+    ...(account ? { account } : {})
+  };
+}
+
+function summarizeCachedHoldings(holdings: Array<{ value: JsonRecord }>) {
+  const values = holdings
+    .map((row) => numberValue(row.value.institution_value))
+    .filter((value): value is number => value !== undefined);
+
+  return {
+    currentHoldingCount: holdings.length,
+    valuedHoldingCount: values.length,
+    currentHoldingValue: roundCurrency(values.reduce((total, value) => total + value, 0)),
+    note: "This is the sum of current holdings returned by Plaid. Securities without a current holding may be historical or unavailable from the institution."
   };
 }
 
